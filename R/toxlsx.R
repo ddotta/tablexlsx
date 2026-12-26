@@ -30,6 +30,8 @@
 #' @param filename name for the excel file ("Export" by default). Ignored if `path` is a file name.
 #' @param asTable logical indicating if data should be written as an Excel Table (FALSE by default)
 #' @param automaticopen logical indicating if excel file should open automatically (FALSE by default)
+#' @param startRow numeric value or named list of numeric values indicating the
+#'   starting row for each element of object (1 by default)
 #'
 #' @examples
 #' # Simply export a data frame to an xlsx file
@@ -57,7 +59,8 @@ toxlsx <- function(object,
                    groupname = FALSE,
                    filename = "Export",
                    asTable = FALSE,
-                   automaticopen = FALSE) {
+                   automaticopen = FALSE,
+                   startRow = 1) {
 
   # Change to &&?
   if (isTRUE(asTable) & !is.null(mergecol)) {
@@ -119,6 +122,7 @@ toxlsx <- function(object,
   mergecol <- if_atomic_to_list(mergecol, output_name)
   bygroup <- if_atomic_to_list(bygroup, output_name)
   groupname <- if_atomic_to_list(groupname, output_name)
+  startRow <- if_atomic_to_list(startRow, output_name)
 
   # check if tosheet is a list
   assert_class(tosheet, "list")
@@ -134,6 +138,11 @@ toxlsx <- function(object,
   assert_class(footnote2, "list")
   # check if footnote3 is a list
   assert_class(footnote3, "list")
+  # check if startRow is a list (and named if non-empty)
+  assert_class(startRow, "list")
+  if (length(startRow) > 0 && (is.null(names(startRow)) || any(names(startRow) == ""))) {
+    stop("startRow must be a named list", call. = FALSE)
+  }
 
 
   # Initialize an empty list for output
@@ -165,6 +174,16 @@ toxlsx <- function(object,
     output[[df_name]][["mergecol"]] <- if (length(mergecol) == 0) character(0) else mergecol[[df_name]]
     output[[df_name]][["bygroup"]] <- if (length(bygroup) == 0) character(0) else bygroup[[df_name]]
     output[[df_name]][["groupname"]] <- if (length(groupname) == 0) logical(0) else groupname[[df_name]]
+    df_start_row <- if (length(startRow) == 0 || !(df_name %in% names(startRow))) {
+      1
+    } else {
+      startRow[[df_name]]
+    }
+    if (!is.numeric(df_start_row) || length(df_start_row) != 1L || is.na(df_start_row) ||
+        !is.finite(df_start_row) || df_start_row < 1 || df_start_row %% 1 != 0) {
+      stop("startRow must be a single positive integer (>= 1).", call. = FALSE)
+    }
+    output[[df_name]][["startRow"]] <- df_start_row
   }
 
   # Creation empty workbook
@@ -175,6 +194,9 @@ toxlsx <- function(object,
   if (isTRUE(table_of_contents)) {
     insert_toc(wb = wb, sheets = Sheetslist)
   }
+
+  # Track the next automatic start row per sheet when multiple tables share a sheet
+  next_start_row_by_sheet <- list()
 
   # loop for each df in output_name
   for (i in seq_along(output_name)) {
@@ -209,51 +231,21 @@ toxlsx <- function(object,
 
     }
 
-    # If at least two sheets are filled in tosheet argument
-    if (length(tosheet) > 1) {
-      # We split this tosheet list according to each distint element
-      listsplitted <- split(tosheet, match(tosheet, unique(unlist(tosheet))))
-      # Each element of listsplitted is named with the name of each processed sheet
-      listsplitted <- setNames(listsplitted,
-                               unique(unlist(tosheet)))
-      # We create namecurrentsheet as the name where df must be written
-      namecurrentsheet <- names(listsplitted[[tosheet[[df_name]]]])
-      # We create multipledfinsheet of the same length as listsplitted
-      #  made up of booleans that indicate whether several df are in the same sheet
-      multipledfinsheet <- lapply(listsplitted, function(x) length(x)>1)
+    sheet_name <- output[[df_name]][["sheet"]]
+    df_start_row <- output[[df_name]][["startRow"]]
+    if (is.null(next_start_row_by_sheet[[sheet_name]])) {
+      current_start_row <- df_start_row
+    } else {
+      current_start_row <- max(next_start_row_by_sheet[[sheet_name]], df_start_row)
     }
-
-    # Useful print to debug
-    # print(output_name)
-    # print(listsplitted)
-    # print(multipledfinsheet[[tosheet[[df]]]])
-    # print(calcstartrow(which(namecurrentsheet == df)))
 
     # Use add_table() function to add each df in workbook
     add_table(
       Table = df,
       WbTitle = wb,
-      SheetTitle = output[[df_name]][["sheet"]],
+      SheetTitle = sheet_name,
       TableTitle = output[[df_name]][["title"]],
-      StartRow =
-        # If the "tosheet" argument is not filled in
-        # or if only one sheet is filled in "tosheet",
-        # then we necessarily start writing from line 1
-        if (length(tosheet) == 0 | length(tosheet) == 1) {
-          1
-          # Else if at least two sheets are filled in "tosheet" argument
-          # and each df must be in different sheets
-        } else if (length(tosheet) > 1 & isFALSE(multipledfinsheet[[tosheet[[df_name]]]])) {
-          1
-          # Else if at least two sheets are filled in "tosheet" argument
-          # and at least two df must be in a same sheet
-        } else if (length(tosheet) > 1 & isTRUE(multipledfinsheet[[tosheet[[df_name]]]])) {
-          # StartRow is equal to 1 for first df
-          # StartRow is equal to 11 + nrow(first df) for second df
-          # StartRow is equal to 21 + nrow(first df) + nrow(second df) for third df
-          calcstartrow(which(namecurrentsheet == df_name)) +
-            calcskippedrow(mylist = get_object, x = which(namecurrentsheet == df_name))
-        },
+      StartRow = current_start_row,
       StartCol = 1,
       FormatList = ColumnList,
       Theme = theme,
@@ -266,6 +258,13 @@ toxlsx <- function(object,
       GroupName = output[[df_name]][["groupname"]],
       asTable = asTable
     )
+
+    extra_group_rows <- if (length(output[[df_name]][["bygroup"]]) > 0L) {
+      nrow(unique(df[output[[df_name]][["bygroup"]]]))
+    } else {
+      0L
+    }
+    next_start_row_by_sheet[[sheet_name]] <- current_start_row + nrow(df) + extra_group_rows + 10
 
   }
 
