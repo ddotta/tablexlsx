@@ -20,7 +20,8 @@ toxlsx(
   groupname = FALSE,
   filename = "Export",
   asTable = FALSE,
-  automaticopen = FALSE
+  automaticopen = FALSE,
+  startRow = 1
 )
 }
 \arguments{
@@ -62,6 +63,9 @@ If omitted, no footnote3}
 \item{asTable}{logical indicating if data should be written as an Excel Table (FALSE by default)}
 
 \item{automaticopen}{logical indicating if excel file should open automatically (FALSE by default)}
+
+\item{startRow}{numeric value or named list of numeric values indicating the
+starting row for each element of object (1 by default)}
 }
 \value{
 an excel file
